@@ -81,6 +81,9 @@ class YouTubeFormat(TypedDict):
     file_size: Optional[int]
     file_size_str: Optional[str]
     exact: bool
+    #: ``h264`` up to 1080p, ``vp9`` for 1440p / 2160p (MP4 either way),
+    #: ``aac`` for m4a. Absent on answers that do not say.
+    codec: NotRequired[str]
 
 
 class YouTubeInfo(TypedDict):
@@ -118,6 +121,58 @@ class YouTubeLink(TypedDict):
     duration_seconds: Optional[int]
     duration_str: Optional[str]
     thumbnail: Optional[str]
+    codec: NotRequired[str]
+    credits: Credits
+
+
+class TranscriptSegment(TypedDict):
+    start: float
+    duration: float
+    text: str
+
+
+class TranscriptTracks(TypedDict):
+    #: Languages of uploader-written tracks.
+    manual: list[str]
+    #: Language of the speech-recognition track, ``None`` when there is none.
+    auto: Optional[str]
+
+
+class Transcript(TypedDict):
+    """``/v1/youtube/transcript`` with ``format="json"``."""
+
+    success: Literal[True]
+    platform: Literal["youtube"]
+    source_url: str
+    video_id: str
+    title: Optional[str]
+    author: Optional[str]
+    duration_seconds: Optional[int]
+    duration_str: Optional[str]
+    thumbnail: Optional[str]
+    #: Code of the track served, e.g. ``en`` or ``pt-BR``.
+    language: str
+    language_name: Optional[str]
+    #: ``manual`` (written by the uploader) or ``auto`` (speech recognition).
+    kind: Literal["manual", "auto"]
+    available: TranscriptTracks
+    format: Literal["json"]
+    segments_count: int
+    segments: list[TranscriptSegment]
+    full_text: str
+    credits: Credits
+
+
+class TranscriptFile(TypedDict):
+    """``/v1/youtube/transcript`` with ``format="text" | "srt" | "vtt"``:
+    the API answers with the file itself; these facts come from its headers."""
+
+    #: The file: plain text, SRT or WebVTT.
+    content: str
+    format: Literal["text", "srt", "vtt"]
+    content_type: str
+    language: Optional[str]
+    kind: Optional[str]
     credits: Credits
 
 
@@ -130,4 +185,7 @@ class Detection(TypedDict):
     formats: NotRequired[bool]
 
 
-YouTubeQuality = Literal["144p", "240p", "360p", "480p", "720p", "1080p", "mp3", "m4a"]
+#: 1440p and 2160p are VP9 in MP4 and cost 25 credits instead of 10.
+YouTubeQuality = Literal["144p", "240p", "360p", "480p", "720p", "1080p", "1440p", "2160p", "mp3", "m4a"]
+TranscriptType = Literal["any", "manual", "auto"]
+TranscriptFormat = Literal["json", "text", "srt", "vtt"]

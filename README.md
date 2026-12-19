@@ -1,6 +1,6 @@
 # saveapi SDKs — social media downloader API clients
 
-Official clients for **[saveapi.org](https://saveapi.org/)**: one REST API to download videos, photos and audio from **Instagram, TikTok, YouTube, Facebook, X (Twitter), Pinterest, Likee, Snapchat, Threads, VK, Rutube, 9GAG and Twitch**. Send a public post link, get back direct media URLs and metadata in one JSON shape.
+Official clients for **[saveapi.org](https://saveapi.org/)**: one REST API to download videos, photos and audio from **Instagram, TikTok, YouTube, Facebook, X (Twitter), Pinterest, Reddit, Likee, Snapchat, Threads, VK, OK.ru, Rutube, 9GAG and Twitch**. Send a public post link, get back direct media URLs and metadata in one JSON shape — or a YouTube video's transcript with timestamps.
 
 | Language | Package | Install | Source |
 |---|---|---|---|
@@ -29,6 +29,19 @@ const post = await api.download("https://www.instagram.com/reel/DdwXSSkMvJz/");
 console.log(post.medias[0].url);
 ```
 
+## YouTube transcripts
+
+```python
+t = api.transcript("https://youtu.be/dQw4w9WgXcQ")      # 4 credits
+print(t["language"], t["full_text"][:80])
+srt = api.transcript("dQw4w9WgXcQ", format="srt")["content"]
+```
+
+```ts
+const t = await api.transcript("https://youtu.be/dQw4w9WgXcQ");
+const vtt = (await api.transcript("dQw4w9WgXcQ", { format: "vtt" })).content;
+```
+
 ## What you get back
 
 ```json
@@ -55,7 +68,7 @@ More walkthroughs: [Python](https://saveapi.org/en/guides/python/) · [Node.js](
 
 ## Supported platforms
 
-Instagram (posts, reels, stories, profiles) · TikTok (video, photo slideshows, no watermark) · YouTube (144p–1080p, mp3, m4a) · Facebook · X / Twitter · Pinterest · Likee · Snapchat · Threads · VK · Rutube · 9GAG · Twitch clips — details per platform: <https://saveapi.org/en/platforms/>
+Instagram (posts, reels, stories, profiles) · TikTok (video, photo slideshows, no watermark) · YouTube (144p–2160p, mp3, m4a, transcripts) · Facebook · X / Twitter · Pinterest · Reddit · Likee · Snapchat · Threads · VK · OK.ru · Rutube · 9GAG · Twitch (clips and VODs) — details per platform: <https://saveapi.org/en/platforms/>
 
 ## Support
 

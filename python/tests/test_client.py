@@ -161,3 +161,77 @@ async def test_async_client_retries_and_returns(no_sleep):
         result = await api.download("https://t/1")
     assert result["platform"] == "tiktok"
     assert no_sleep == [1.0]
+
+
+TRANSCRIPT = {
+    "success": True, "platform": "youtube", "source_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "video_id": "dQw4w9WgXcQ", "title": "T", "author": "A", "duration_seconds": 213, "duration_str": "3:33",
+    "thumbnail": None, "language": "en", "language_name": "English", "kind": "manual",
+    "available": {"manual": ["en", "pt-BR"], "auto": "en"}, "format": "json", "segments_count": 1,
+    "segments": [{"start": 1.36, "duration": 1.68, "text": "hi"}], "full_text": "hi",
+    "credits": {"spent": 4.0, "remaining": 996.0},
+}
+
+
+def test_transcript_json_sends_only_what_was_chosen():
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        assert request.url.path == "/v1/youtube/transcript"
+        return httpx.Response(200, json=TRANSCRIPT)
+
+    api = _client_with(handler)
+    out = api.transcript("dQw4w9WgXcQ")
+    api.transcript("dQw4w9WgXcQ", lang="pt-BR", type="manual")
+
+    assert out["segments"][0]["text"] == "hi" and out["full_text"] == "hi"
+    assert seen[0] == {"url": "dQw4w9WgXcQ", "format": "json"}
+    assert seen[1] == {"url": "dQw4w9WgXcQ", "lang": "pt-BR", "type": "manual", "format": "json"}
+
+
+def test_transcript_file_formats_return_the_file_and_header_facts():
+    def handler(request):
+        return httpx.Response(200, text="WEBVTT\n\n00:00:01.360 --> 00:00:03.040\nhi\n", headers={
+            "content-type": "text/vtt; charset=utf-8", "X-Transcript-Language": "en",
+            "X-Transcript-Kind": "auto", "X-Credits-Spent": "4.0", "X-Credits-Remaining": "992.0"})
+
+    out = _client_with(handler).transcript("https://youtu.be/dQw4w9WgXcQ", format="vtt")
+
+    assert out["content"].startswith("WEBVTT")
+    assert (out["format"], out["content_type"], out["language"], out["kind"]) == ("vtt", "text/vtt", "en", "auto")
+    assert out["credits"] == {"spent": 4.0, "remaining": 992.0}
+
+
+def test_transcript_missing_language_is_a_final_error():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return _error(400, "INVALID_FORMAT")
+
+    with pytest.raises(SaveAPIError) as info:
+        _client_with(handler, max_retries=3).transcript("dQw4w9WgXcQ", lang="fr")
+    assert info.value.code == "INVALID_FORMAT" and not info.value.retryable
+    assert len(calls) == 1
+
+
+async def test_async_transcript_srt():
+    def handler(request):
+        assert request.url.params["format"] == "srt"
+        return httpx.Response(200, text="1\n00:00:01,360 --> 00:00:03,040\nhi\n",
+                              headers={"content-type": "application/x-subrip; charset=utf-8",
+                                       "X-Credits-Spent": "4.0"})
+
+    async with AsyncSaveAPI("sk_test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))) as api:
+        out = await api.transcript("dQw4w9WgXcQ", format="srt")
+    assert out["format"] == "srt" and out["content"].startswith("1\n")
+    assert out["credits"] == {"spent": 4.0, "remaining": None}
+
+
+def test_hires_quality_is_passed_through():
+    def handler(request):
+        assert request.url.params["quality"] == "2160p"
+        return httpx.Response(200, json={"success": True, "url": "https://x", "codec": "vp9"})
+
+    assert _client_with(handler).youtube_create("dQw4w9WgXcQ", "2160p")["codec"] == "vp9"

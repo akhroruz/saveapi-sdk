@@ -1,7 +1,8 @@
 /**
  * JavaScript / TypeScript client for saveapi.org — download media from
- * Instagram, TikTok, YouTube, Facebook, X, Pinterest, Likee, Snapchat,
- * Threads, VK, Rutube, 9GAG and Twitch with one API.
+ * Instagram, TikTok, YouTube, Facebook, X, Pinterest, Reddit, Likee,
+ * Snapchat, Threads, VK, OK.ru, Rutube, 9GAG and Twitch with one API —
+ * plus YouTube transcripts.
  *
  * Docs: https://saveapi.org/en/docs/
  *
@@ -9,7 +10,7 @@
  * Workers, browsers (keep your key on the server).
  */
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 export const DEFAULT_BASE_URL = "https://api.saveapi.org";
 
 /** Codes a retry can fix. Everything else is a final answer. */
@@ -89,6 +90,8 @@ export type YouTubeFormat = {
   file_size: number | null;
   file_size_str: string | null;
   exact: boolean;
+  /** `h264` up to 1080p, `vp9` for 1440p / 2160p (MP4 either way), `aac` for m4a. */
+  codec?: string;
 };
 
 export type YouTubeInfo = {
@@ -107,7 +110,9 @@ export type YouTubeInfo = {
   credits: Credits;
 };
 
-export type YouTubeQuality = "144p" | "240p" | "360p" | "480p" | "720p" | "1080p" | "mp3" | "m4a";
+/** 1440p and 2160p are VP9 in MP4 and cost 25 credits instead of 10. */
+export type YouTubeQuality =
+  | "144p" | "240p" | "360p" | "480p" | "720p" | "1080p" | "1440p" | "2160p" | "mp3" | "m4a";
 
 export type YouTubeLink = {
   success: true;
@@ -128,7 +133,57 @@ export type YouTubeLink = {
   duration_seconds: number | null;
   duration_str: string | null;
   thumbnail: string | null;
+  codec?: string;
   credits: Credits;
+};
+
+export type TranscriptSegment = { start: number; duration: number; text: string };
+
+/** `/v1/youtube/transcript` with `format: "json"` (the default). */
+export type Transcript = {
+  success: true;
+  platform: "youtube";
+  source_url: string;
+  video_id: string;
+  title: string | null;
+  author: string | null;
+  duration_seconds: number | null;
+  duration_str: string | null;
+  thumbnail: string | null;
+  /** Code of the track served, e.g. `en` or `pt-BR`. */
+  language: string;
+  language_name: string | null;
+  /** `manual` (written by the uploader) or `auto` (speech recognition). */
+  kind: "manual" | "auto";
+  /** Tracks the video has: uploader-written languages, and the speech-recognition one. */
+  available: { manual: string[]; auto: string | null };
+  format: "json";
+  segments_count: number;
+  segments: TranscriptSegment[];
+  full_text: string;
+  credits: Credits;
+};
+
+/**
+ * `/v1/youtube/transcript` with `format: "text" | "srt" | "vtt"`: the API
+ * answers with the file itself; the other fields come from its headers.
+ */
+export type TranscriptFile = {
+  content: string;
+  format: "text" | "srt" | "vtt";
+  content_type: string;
+  language: string | null;
+  kind: string | null;
+  credits: Credits;
+};
+
+export type TranscriptType = "any" | "manual" | "auto";
+
+export type TranscriptOptions = {
+  /** Language code such as `en`, `ru`, `pt-BR`. Default: the spoken language. */
+  lang?: string;
+  /** `manual` = written by the uploader, `auto` = speech recognition. Default `any`. */
+  type?: TranscriptType;
 };
 
 export type Detection = {
@@ -244,7 +299,7 @@ export class SaveAPI {
         headers: this.headers,
         signal: AbortSignal.timeout(this.timeoutMs),
       });
-      if (response.ok) return (await response.json()) as T;
+      if (response.ok) return (await parse(response)) as T;
 
       const error = await toError(response);
       const wait = attempt < this.maxRetries ? retryDelay(error, attempt) : null;
@@ -270,9 +325,35 @@ export class SaveAPI {
     return this.get("/v1/youtube/info", { url });
   }
 
-  /** A short-lived download link for one quality (10 credits). */
+  /**
+   * A short-lived download link for one quality (10 credits; 1440p and
+   * 2160p are 25, charged only when that quality is delivered).
+   */
   youtubeCreate(url: string, quality: YouTubeQuality = "720p"): Promise<YouTubeLink> {
     return this.get("/v1/youtube/create", { url, quality });
+  }
+
+  /**
+   * Captions of a YouTube video with timestamps (4 credits). `url` is any
+   * YouTube link or the bare 11-character video ID. `format: "json"`
+   * (default) gives `segments` and `full_text`; `text` / `srt` / `vtt` give
+   * the file as `content`.
+   *
+   * No captions: `MEDIA_NOT_FOUND` (0.1 credit). A missing `lang` / `type`:
+   * `INVALID_FORMAT`, free — its message lists the tracks the video has.
+   */
+  transcript(url: string, options?: TranscriptOptions & { format?: "json" }): Promise<Transcript>;
+  transcript(url: string, options: TranscriptOptions & { format: "text" | "srt" | "vtt" }): Promise<TranscriptFile>;
+  transcript(
+    url: string,
+    options: TranscriptOptions & { format?: "json" | "text" | "srt" | "vtt" } = {},
+  ): Promise<Transcript | TranscriptFile> {
+    return this.get("/v1/youtube/transcript", {
+      url,
+      lang: options.lang || undefined,
+      type: options.type && options.type !== "any" ? options.type : undefined,
+      format: options.format ?? "json",
+    });
   }
 
   /** Public profile by username (`natgeo` / `@natgeo`) or `{ url }` (3 credits). */
@@ -302,6 +383,33 @@ export class SaveAPI {
   usage(days = 30): Promise<Record<string, unknown>> {
     return this.get("/v1/usage", { days });
   }
+}
+
+const FILE_FORMATS: Record<string, TranscriptFile["format"]> = {
+  "text/plain": "text",
+  "application/x-subrip": "srt",
+  "text/vtt": "vtt",
+};
+
+const headerNumber = (value: string | null): number | null =>
+  value !== null && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
+
+/** JSON body, or a transcript file: the facts then come from headers. */
+async function parse(response: Response): Promise<unknown> {
+  const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim();
+  if (contentType.includes("json")) return response.json();
+  const file: TranscriptFile = {
+    content: await response.text(),
+    format: FILE_FORMATS[contentType] ?? "text",
+    content_type: contentType,
+    language: response.headers.get("X-Transcript-Language") || null,
+    kind: response.headers.get("X-Transcript-Kind") || null,
+    credits: {
+      spent: headerNumber(response.headers.get("X-Credits-Spent")) ?? 0,
+      remaining: headerNumber(response.headers.get("X-Credits-Remaining")),
+    },
+  };
+  return file;
 }
 
 async function toError(response: Response): Promise<SaveAPIError> {

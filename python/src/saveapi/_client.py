@@ -3,12 +3,15 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union, overload
 
 import httpx
 
 from .errors import SaveAPIError
-from .types import Detection, DownloadResult, YouTubeInfo, YouTubeLink, YouTubeQuality
+from .types import (
+    Detection, DownloadResult, Transcript, TranscriptFile, TranscriptFormat, TranscriptType,
+    YouTubeInfo, YouTubeLink, YouTubeQuality,
+)
 
 DEFAULT_BASE_URL = "https://api.saveapi.org"
 #: Social links resolve in 1–10 s; a slow source can take up to ~30 s on our side.
@@ -57,6 +60,38 @@ def _error(response: httpx.Response) -> SaveAPIError:
         code, message, response.status_code,
         float(retry_after) if retry_after and retry_after.replace(".", "", 1).isdigit() else None,
     )
+
+
+def _float(value: Optional[str]) -> Optional[float]:
+    try:
+        return float(value) if value not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def _parse(response: httpx.Response) -> Any:
+    """JSON body, or a transcript file (``format=text|srt|vtt``): the API
+    sends the file itself and puts the track and credits in headers."""
+    content_type = response.headers.get("content-type", "")
+    if "json" in content_type:
+        return response.json()
+    fmt = {"text/plain": "text", "application/x-subrip": "srt", "text/vtt": "vtt"}.get(
+        content_type.split(";")[0].strip(), "text")
+    return {
+        "content": response.text,
+        "format": fmt,
+        "content_type": content_type.split(";")[0].strip(),
+        "language": response.headers.get("X-Transcript-Language") or None,
+        "kind": response.headers.get("X-Transcript-Kind") or None,
+        "credits": {
+            "spent": _float(response.headers.get("X-Credits-Spent")) or 0.0,
+            "remaining": _float(response.headers.get("X-Credits-Remaining")),
+        },
+    }
+
+
+def _transcript_params(url: str, lang: Optional[str], type: str, format: str) -> dict[str, Any]:
+    return {"url": url, "lang": lang or None, "type": None if type == "any" else type, "format": format}
 
 
 def _delay(error: SaveAPIError, attempt: int) -> Optional[float]:
@@ -122,7 +157,7 @@ class SaveAPI(_Base):
         while True:
             response = self._http.get(self._base_url + path, params=_clean(params), headers=self._headers)
             if response.is_success:
-                return response.json()
+                return _parse(response)
             error = _error(response)
             wait = _delay(error, attempt) if attempt < self.max_retries else None
             if wait is None:
@@ -153,9 +188,36 @@ class SaveAPI(_Base):
     def youtube_create(self, url: str, quality: YouTubeQuality = "720p") -> YouTubeLink:
         """A short-lived download link for one quality (10 credits).
 
-        Video qualities are H.264 MP4 144p–1080p; ``mp3`` and ``m4a`` are audio.
+        144p–1080p are H.264 MP4; 1440p and 2160p are VP9 in MP4 and cost
+        25 credits, charged only when that quality is delivered. ``mp3`` and
+        ``m4a`` are audio.
         """
         return self._get("/v1/youtube/create", url=url, quality=quality)
+
+    @overload
+    def transcript(self, url: str, *, lang: Optional[str] = ..., type: TranscriptType = ...,
+                   format: Literal["json"] = ...) -> Transcript: ...
+
+    @overload
+    def transcript(self, url: str, *, lang: Optional[str] = ..., type: TranscriptType = ...,
+                   format: Literal["text", "srt", "vtt"]) -> TranscriptFile: ...
+
+    def transcript(self, url: str, *, lang: Optional[str] = None, type: TranscriptType = "any",
+                   format: TranscriptFormat = "json") -> Union[Transcript, TranscriptFile]:
+        """Captions of a YouTube video with timestamps (4 credits).
+
+        ``url`` is any YouTube link or the bare 11-character video ID. The
+        uploader's track comes first, otherwise YouTube's speech recognition
+        in the spoken language. ``lang`` picks a language (``en``, ``pt-BR``),
+        ``type`` ``manual`` or ``auto``. ``format="json"`` gives ``segments``
+        and ``full_text``; ``text`` / ``srt`` / ``vtt`` give the file as
+        ``content``.
+
+        No captions: ``SaveAPIError`` ``MEDIA_NOT_FOUND`` (0.1 credit). A
+        missing ``lang`` / ``type``: ``INVALID_FORMAT``, free, its message
+        lists the tracks the video has.
+        """
+        return self._get("/v1/youtube/transcript", **_transcript_params(url, lang, type, format))
 
     def instagram_profile(self, username: Optional[str] = None, *, url: Optional[str] = None) -> dict:
         """Public profile by username (``natgeo`` or ``@natgeo``) or profile link (3 credits)."""
@@ -215,7 +277,7 @@ class AsyncSaveAPI(_Base):
         while True:
             response = await self._http.get(self._base_url + path, params=_clean(params), headers=self._headers)
             if response.is_success:
-                return response.json()
+                return _parse(response)
             error = _error(response)
             wait = _delay(error, attempt) if attempt < self.max_retries else None
             if wait is None:
@@ -236,6 +298,18 @@ class AsyncSaveAPI(_Base):
 
     async def youtube_create(self, url: str, quality: YouTubeQuality = "720p") -> YouTubeLink:
         return await self._get("/v1/youtube/create", url=url, quality=quality)
+
+    @overload
+    async def transcript(self, url: str, *, lang: Optional[str] = ..., type: TranscriptType = ...,
+                         format: Literal["json"] = ...) -> Transcript: ...
+
+    @overload
+    async def transcript(self, url: str, *, lang: Optional[str] = ..., type: TranscriptType = ...,
+                         format: Literal["text", "srt", "vtt"]) -> TranscriptFile: ...
+
+    async def transcript(self, url: str, *, lang: Optional[str] = None, type: TranscriptType = "any",
+                         format: TranscriptFormat = "json") -> Union[Transcript, TranscriptFile]:
+        return await self._get("/v1/youtube/transcript", **_transcript_params(url, lang, type, format))
 
     async def instagram_profile(self, username: Optional[str] = None, *, url: Optional[str] = None) -> dict:
         if not username and not url:

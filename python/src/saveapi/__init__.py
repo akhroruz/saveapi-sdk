@@ -1,6 +1,7 @@
 """Python client for saveapi.org — one REST API to download media from
-Instagram, TikTok, YouTube, Facebook, X, Pinterest, Likee, Snapchat,
-Threads, VK, Rutube, 9GAG and Twitch.
+Instagram, TikTok, YouTube, Facebook, X, Pinterest, Reddit, Likee,
+Snapchat, Threads, VK, OK.ru, Rutube, 9GAG and Twitch — plus YouTube
+transcripts.
 
 Docs: https://saveapi.org/en/docs/
 """
